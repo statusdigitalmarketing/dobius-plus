@@ -1232,6 +1232,18 @@
 - **CONTEXT**: Sam travelling, phone off-LAN. The Mac side (server, cert, Tailscale) was healthy throughout; nothing reached the Mac until the IP address was used.
 - **DETECTION**: `/Applications/Tailscale.app/Contents/MacOS/Tailscale status --json | python3 -I -c "import sys,json;[print(p['DNSName'].split('.')[0],p['Online'],p.get('LastSeen')) for p in json.load(sys.stdin)['Peer'].values() if p.get('OS')=='iOS']"`
 
+### [API] - 2026-11-18
+- **MISTAKE**: "That notification came from a Mac that is no longer paired" on every push tap. The Mac's one APNs entry belonged to an OLDER phone pairing still listed in Settings (12 stale "Phone" pairings), carrying the phone's old id for this Mac. The phone re-paired when the MagicDNS name stopped resolving; its new pairing's registration is refused `token-in-use` (a token never moves while its owner is paired), so pushes kept the old id. First fix let a refused registration update the owner's id; Codex P1: the token arrives over the WebSocket, so the Mac cannot prove the presenting phone holds it, and any pairing could redirect another phone's taps. Reverted.
+- **FIX**: a refused take changes nothing; a same-pairing re-registration may update the id unless it is explicitly older (lower seq). The phone app resolves an unknown-id tap's random ref on the Mac on screen (after queued saves, overlay up), and only says "no longer paired" when that Mac does not know it and it is the only Mac. User-side fix with no update: remove stale phones in Settings > Mobile Access > Paired devices.
+- **CONTEXT**: the phone page ships inside the iPhone binary (no server.url), so phone-side fixes reach users with the App Store build, not the Mac release.
+- **DETECTION**: count `config.mobileServer.devices` named Phone vs `config.apnsTokens` owners (never print tokens): `python3 -I -c "import json,os;c=json.load(open(os.path.expanduser('~/Library/Application Support/dobius-plus/config.json')));print(len(c['mobileServer']['devices']),len(c.get('apnsTokens',[])))"`
+
+### [Deployment] - 2026-11-18
+- **MISTAKE**: `./release.sh patch` stopped at preflight with "npm test failed" and no detail (release.sh sends test output to /dev/null). Three later full runs were green; the second release run succeeded. The Windows release smoke then failed "History lists the session" (30 s timeout) though the same step passed on both branch runs that day.
+- **FIX**: on a red preflight, run `npm test > log` yourself before anything else; if green repeatedly, rerun the release (nothing was bumped or published). For the Windows release smoke: `gh run rerun <id> --failed`; the attach job runs after it passes.
+- **CONTEXT**: both are timing flakes under load (many sessions on this Mac; shared GitHub runners). Nothing published is lost: preflight fails before the version bump, and the Windows asset attaches on the rerun.
+- **DETECTION**: `gh run list --workflow windows.yml --event release --limit 1 --json conclusion`
+
 ### [Configuration] - 2026-11-19
 - **MISTAKE**: Gave the new iOS Share Extension `NSAllowsLocalNetworking` plus the app's `ts.net` exception, expecting it to reach a Mac paired at a tailnet IP. Every request failed: `Cannot start load ... since it does not conform to ATS policy`, NSURLErrorDomain -1022. The app itself never hit this because its WKWebView runs under `NSAllowsArbitraryLoadsInWebContent`, which does not apply to native URLSession calls.
 - **FIX**: The extension's Info.plist sets `NSAllowsArbitraryLoads` and NOT `NSAllowsLocalNetworking` (its presence makes iOS ignore arbitrary loads). The extension only connects to origins from the app's own pairing list. Sam's phone is paired at `<tailnet ip>:8420` (see 2026-11-17), so this is his real setup, not an edge case.
