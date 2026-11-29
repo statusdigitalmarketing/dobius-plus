@@ -83,6 +83,38 @@ keeps what their Mac calls itself as `selfName`. Current names are unique (a ren
 name is refused); `dobius-team send <ref>` matches a fingerprint, then current names, then `selfName`; an empty name
 goes back to `selfName`. Nothing is sent to the teammate.
 
+### Teammates on another Tailscale network (2026-11-20)
+
+Zee's onboarding (2026-11-19): his PC is on his own Tailscale account (`tail578ae1.ts.net`), Sam's Mac on
+`tail6addbf.ts.net`, and Join answered `could not reach sams-macbook-pro.tail6addbf.ts.net (ENOTFOUND)`. The design
+above assumed one tailnet. Tailscale's own answer is **node sharing**, and Dobius now explains it and uses it:
+
+- A machine on another tailnet is reachable only after its owner shares it with you (admin console, Machines, the
+  machine's `...` menu, Share, Copy invite link; the recipient opens the link signed in to their own account and
+  accepts). A shared machine is **quarantined**: it answers connections but never starts one. Team messages go both
+  ways (messages, receipts in the answer, status reports back), so **each person shares their own computer with the
+  other**. Sharing and accepting need the Owner, Admin or IT admin role on each account; a personal account is its own Owner. Shared
+  machines are reached only by their full name, `<machine>.<their tailnet>.ts.net`, which is what invites carry.
+- `shared/tailnet-share.js`: `tailnetOf`, `crossTailnet`, `peerInStatus` (this computer's `tailscale status --json`
+  lists a shared-in machine under its owner's tailnet name), and `crossTailnetHelp`, the steps both people see.
+- `team-net.js withTailnetFallback`: when a peer's MagicDNS name does not resolve, this computer's own netmap
+  decides. Listed: one more try at its Tailscale IP with the same Host header and TLS name (a recipient tailnet with
+  MagicDNS off does not resolve shared-in names). Not listed: `reach: 'not-shared'` (`'not-in-tailnet'` when the name is on our own tailnet: renamed or
+  removed). "Check connection" proves only that THIS computer reaches theirs and their hello carries the linked keys
+  (`different-install` otherwise); it says nothing about their switches or the other direction. `tailscale status` runs at most
+  once at a time and its answer is reused for 15 s (`statusJsonCached`). The transport stays untrusted: everything is
+  sealed and signed, and the IP comes from our own netmap for that exact name.
+- Join: a cross-tailnet invite whose hello fails stops before sending anything (as before) and returns the error in
+  words plus `help` (both shares). A cross-tailnet join that succeeds returns `help` for the one share it cannot
+  check: the joiner's computer shared back with the inviter.
+- The inviter checks the way back right after Accept (`checkPeer`: GET `/team/hello`, keys must match), so the peer
+  row says "Not shared with you in Tailscale yet" before the first send fails. Each outgoing attempt and status report
+  updates the same in-memory `reach` per peer; an outgoing row's note names the missing share instead of `ENOTFOUND`.
+  Settings > Team: a "Share computers first" hint under Invite, the steps card (Open Tailscale Machines, Copy steps)
+  on Join errors and on a peer row, and Check connection per teammate. `dobius-team peers` prints the same.
+- Not done: a relay or Tailscale Funnel for teammates with no share. Funnel would put the whole phone server on the
+  public internet; sharing keeps it to one named person.
+
 ### Messages
 
 - Plain envelope (inside the encryption): `{ v:1, id (uuid), from, to, kind: "ask"|"reply"|"note", replyTo?, text
@@ -241,7 +273,8 @@ reason), `stopped` (the orchestrator tab closed first).
 
 ## Not in v1
 
-Status sharing ("what my sessions are working on"), attachments, group messages, a relay for Macs off the tailnet,
+Status sharing ("what my sessions are working on"), attachments, group messages, a relay for Macs off the tailnet
+(teammates on another tailnet use Tailscale sharing, above),
 message expiry beyond 24 h retry.
 
 ## Risks (accepted by Sam's choice of auto-route)
@@ -260,3 +293,30 @@ message expiry beyond 24 h retry.
 - Ship-test: two isolated desktop instances on this Mac (phone servers on 8461 and 8471, the multi-Mac harness
   recipe), link them, send both ways, auto-route into a stand-in `claude` orchestrator tab that logs what it
   receives, reply through `dobius-team reply`, switch Auto-route off and see the message wait.
+
+## dobius-team on Windows (2026-11-21)
+
+The Mac's `dobius-team` is a bash script that needs python3 and curl, so Windows never had the command. Since 2.2.44 Dobius
+installs a node version, `electron/team-cli-win.mjs`, as `<userData>/bin/dobius-team.mjs` with `dobius-team.json`
+(port, token file path) beside it. It runs under Dobius's own Electron in node mode, so nothing else needs installing.
+Same commands, same rules: text on stdin only, the token only in the Authorization header to 127.0.0.1, every printed
+line stripped of control characters, send and reply only from the pinned orchestrator tab.
+
+- **Git Bash** (Claude Code's Bash tool on Windows): the extensionless `<userData>/bin/dobius-team` sh launcher, so
+  `dobius-team send Sam < note.txt` and heredocs work exactly as on the Mac.
+- **PowerShell tabs**: a `dobius-team` function the tab defines at start (`shared/new-tab.js PS_TEAM_FUNCTION`,
+  env `DOBIUS_TEAM_CLI_JS` and `DOBIUS_ELECTRON_EXE`). `Get-Content note.txt | dobius-team send Sam` sends the text as
+  UTF-8 in PowerShell 5.1 and 7.
+- **No `.cmd` launcher, on purpose.** PowerShell starts a `.cmd` through cmd.exe, which reads `& | < >` in an argument
+  as more commands, and a teammate picks their own name (Codex, High). A PowerShell started without the function
+  (Claude's own PowerShell tool) gets "not recognized"; use the Bash tool there.
+- `NODE_DEBUG=net` would log the token (Codex, High), in three layers: both launchers clear `NODE_DEBUG`,
+  `NODE_DEBUG_NATIVE` and `NODE_OPTIONS` in any case (Windows names ignore case); the script itself refuses with exit 2,
+  before reading the token, when a `NODE_DEBUG` of any case is set (a launcher can be bypassed: no `env`/`sed` on PATH,
+  invalid UTF-8 in a value); and the Authorization header is set with `req.setHeader`, outside the options object
+  net.connect's debug log prints. Git Bash would also rewrite `/Sam` into a Windows path, so the launcher sets
+  `MSYS_NO_PATHCONV=1` and `MSYS2_ARG_CONV_EXCL='*'`.
+- **Not on Windows yet:** a message is not typed into the pinned tab on its own (the "Claude is at its prompt" check
+  reads `ps`/`lsof`, which Windows lacks), so incoming messages wait in Tasks > Team; the orchestrator reads them with
+  `dobius-team inbox` and `dobius-team show <id@fingerprint>` and answers with `dobius-team reply`. The SessionStart
+  context that tells Claude about these commands is not installed on Windows either (no status hooks there).

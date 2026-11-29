@@ -1243,3 +1243,63 @@
 - **FIX**: on a red preflight, run `npm test > log` yourself before anything else; if green repeatedly, rerun the release (nothing was bumped or published). For the Windows release smoke: `gh run rerun <id> --failed`; the attach job runs after it passes.
 - **CONTEXT**: both are timing flakes under load (many sessions on this Mac; shared GitHub runners). Nothing published is lost: preflight fails before the version bump, and the Windows asset attaches on the rerun.
 - **DETECTION**: `gh run list --workflow windows.yml --event release --limit 1 --json conclusion`
+
+### [Configuration] - 2026-11-19
+- **MISTAKE**: Gave the new iOS Share Extension `NSAllowsLocalNetworking` plus the app's `ts.net` exception, expecting it to reach a Mac paired at a tailnet IP. Every request failed: `Cannot start load ... since it does not conform to ATS policy`, NSURLErrorDomain -1022. The app itself never hit this because its WKWebView runs under `NSAllowsArbitraryLoadsInWebContent`, which does not apply to native URLSession calls.
+- **FIX**: The extension's Info.plist sets `NSAllowsArbitraryLoads` and NOT `NSAllowsLocalNetworking` (its presence makes iOS ignore arbitrary loads). The extension only connects to origins from the app's own pairing list. Sam's phone is paired at `<tailnet ip>:8420` (see 2026-11-17), so this is his real setup, not an edge case.
+- **CONTEXT**: No ATS exception can name an IP literal, and 100.64/10 tailnet addresses are not "local networking". Codex flagged it in the design audit; the simulator confirmed it.
+- **DETECTION**: `xcrun simctl spawn booted log show --last 5m --predicate 'process == "DobiusShare"' | grep -i "ATS policy"`
+
+### [Architecture] - 2026-11-19
+- **MISTAKE**: Planned to deliver a shared image by pasting its path into Claude with sendToTab unchanged. Claude Code replaces a pasted image path on its own line with `[Image #N]` and moves it to the FRONT of the box (`[Image #1][shared from the phone] look`), so boxHoldsMessage never saw its own message and Enter was never pressed (Codex design audit, High).
+- **FIX**: sendToTab takes `images` (the paths it pasted on purpose); boxIsMessage then also accepts exactly one marker per path plus the message minus those paths. A send that names no image is matched exactly as before. A path glued to text on the same line (`look /tmp/x.png`) is NOT converted: keep it on its own line.
+- **CONTEXT**: Verified live with a real `claude` in a pty (no tokens: paste, read the box, Ctrl+C) and end to end in the harness. Any feature pasting files into Claude must account for the conversion.
+- **DETECTION**: `grep -n "images" electron/tab-send.js electron/bridge-open-tab.js`
+
+### [Build] - 2026-11-19
+- **MISTAKE**: Writing ` ` inside a regex in a new file with the Write tool produced a raw U+2028 character, and `node --check` failed with "Invalid regular expression: missing /" (the NOTES 2026-11-10 trap, hit through the tool, not by typing it).
+- **FIX**: After writing, replace raw U+2028/2029 with escapes (`python3` replace) and `node --check` every new file.
+- **CONTEXT**: Any regex or string that names line/paragraph separators.
+- **DETECTION**: `grep -rlP '\x{2028}|\x{2029}' electron mobile shared scripts`
+
+### [Testing] - 2026-11-19
+- **MISTAKE**: Rebuilt dist-mobile (`npm run build:mobile`) while the isolated dev harness was running. Vite reloaded the harness renderer, which restarted every harness terminal ("previous session") and killed the real Claude being driven there, so a probe then typed its prompt into a bare shell.
+- **FIX**: After any mobile or renderer rebuild during a harness run, check the harness terminal (`hdrive.mjs screen`) and start Claude again before driving the phone. Also switch the harness window back to the Terminal view before typing into it (Chat view's scroll pane intercepts the click).
+- **CONTEXT**: Phone ship-tests against the harness phone server (8461). The web phone app reads pairings from plain localStorage `dobius-mobile-pairings-v1` (no `CapacitorStorage.` prefix, that is the iOS simulator's defaults key).
+- **DETECTION**: `node scratchpad/hdrive.mjs screen 3` shows "previous session" after a rebuild.
+
+### [Architecture] - 2026-11-19
+- **MISTAKE**: Routed the phone's message-box Send into a question card's "Type something" row. Three Codex rounds kept breaking every way of binding a message-box send to the right card (a held Send while the card is replaced, two questions that read the same, Enter key repeat, restored drafts rebinding), and a permission prompt that replaced the card got the paste and Enter.
+- **FIX**: The message box never answers or types into a card. With an empty free row it moves the words into the card's own field (sent by a tap, which the press guard binds to that card); with any other card up it refuses. Only an older Mac with the row's field already open still takes typed words, as before.
+- **CONTEXT**: Any input that is not part of the card itself has no press to bind to a card token. Keep card answers on the card.
+- **DETECTION**: `grep -n "answerFree(" mobile/ChatView.jsx` must show only the card's own field calling it.
+
+### [Architecture] - 2026-11-19
+- **MISTAKE**: The question card's React key included the checkbox marks and the fingerprint, so every tick remounted the card and reset its scroll (Sam: "it refreshes the whole thing then i have to scroll down").
+- **FIX**: `askCardKey` (shared/chat-rows.js) keys a multi-select card on its step, prompt and option labels without marks. Safety stays with the press guard and token, never the React key.
+- **CONTEXT**: Claude Code draws multi-select rows as `[ ] X` / `[✔] X`; a digit toggles without moving the cursor, Enter on the typed free row unchecks it, and while the cursor is in that row every key is typed into the words (verified live on 2.1.328).
+- **DETECTION**: `grep -n "askCardKey" mobile/ChatView.jsx src/components/Project/ChatPane.jsx`
+
+### Testing: 2026-11-19
+- **MISTAKE**: After `npx vite build` (desktop renderer) the dev harness reloaded, the harness tab's Claude was gone, and the next `hdrive.mjs type` sent the question prompt to zsh ("command not found: Use"). The earlier lesson only named the mobile rebuild.
+- **FIX**: After ANY build (desktop or mobile) while a dev harness runs, read the tab's screen first (`node hdrive.mjs screen 6`) and restart `claude --model haiku` before typing a prompt.
+- **CONTEXT**: Harness ship-tests of the question card, branch feat/phone-ask-card. A prompt typed into a shell is harmless here but wastes a cycle, and on a real project a shell line could run something.
+- **DETECTION**: `node scratchpad/hdrive.mjs screen 6 | grep -q '❯' || echo "Claude not running in harness tab"`
+
+### Build: 2026-11-20
+- **MISTAKE**: Edited `electron/tailscale.js` with a Python `open(p).read()` / `write()` script. The file has MIXED line endings (one CRLF block), and Python's universal newlines silently rewrote that block to LF, so the diff showed 15 unrelated lines changed.
+- **FIX**: For the mixed-ending files (`git ls-files --eol | grep mixed`: chrome-profiles.js, claude-presence.js, tailscale.js, window-manager.js) edit with the Edit tool, or open with `newline=''` on both read and write. Check `git diff --stat` after any scripted edit.
+- **CONTEXT**: Cross-tailnet team work, branch feat/team-cross-tailnet. Caught in self-review before the push.
+- **DETECTION**: `git ls-files --eol | grep mixed` then `git diff --stat` on those files after a scripted edit
+
+### Architecture: 2026-11-20
+- **MISTAKE**: The team communicator assumed every teammate was on Sam's tailnet. Zee (his own Tailscale account, Windows) got `could not reach <sam host> (ENOTFOUND)` from Join, with nothing saying why.
+- **FIX**: Teammates on another tailnet need Tailscale node sharing BOTH ways (a shared machine is quarantined: it answers, never starts). `shared/tailnet-share.js` explains it; `team-net.js withTailnetFallback` reads this computer's netmap to tell "not shared" from "offline" and retries a shared-in machine at its Tailscale IP.
+- **CONTEXT**: A failure across two Tailscale accounts first shows up as a DNS error, because MagicDNS only knows names that were shared with you.
+- **DETECTION**: `grep -n "crossTailnetHelp\|withTailnetFallback" electron/team-service.js electron/team-main.js`
+
+### Security: 2026-11-21
+- **MISTAKE**: The first Windows `dobius-team` copied the gws launcher pattern and shipped a `dobius-team.cmd`. Codex (High): from PowerShell, `dobius-team send 'Sam&whoami'` runs `whoami`, because a `.cmd` is started through cmd.exe, which parses `&` in an unquoted argument, and teammate names are chosen by the teammate. Same review: `NODE_DEBUG=net` in the environment makes node log the request, bearer token included.
+- **FIX**: No `.cmd` for anything that takes remotely influenced arguments. PowerShell tabs get a function that starts Electron through ProcessStartInfo (`PS_TEAM_FUNCTION` in shared/new-tab.js, same machinery as the gws function); Git Bash gets an extensionless sh launcher. Launchers `unset NODE_DEBUG NODE_DEBUG_NATIVE NODE_OPTIONS` before running node code that holds a secret.
+- **CONTEXT**: Any Windows command that wraps node or Electron. The existing `gws.cmd` has the same cmd.exe parsing for cmd.exe users (its arguments are the person's own, not a teammate's).
+- **DETECTION**: `grep -rn "\.cmd'\|%\*" electron/*.js shared/*.js`
